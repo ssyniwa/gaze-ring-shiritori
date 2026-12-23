@@ -2,7 +2,7 @@ from dataclasses import dataclass, field
 import threading
 import time
 from typing import Dict, List, Optional, Tuple
-
+from ring_keyboard import RingKeyboardState
 SECTOR_NAMES: Dict[int, str] = {
     0: "N",   # 上
     1: "NE",  # 右上
@@ -80,7 +80,9 @@ class SharedGazeState:
         self.calib_active: bool = False
         self.calib_step_idx: int = 0
         self.calib_step_start_ts: Optional[float] = None
-
+        self.ring = RingKeyboardState()
+        self.last_submitted_word: Optional[str] = None
+        self.submit_revision: int = 0
     def update_config(self, **kwargs) -> None:
         with self._lock:
             for k, v in kwargs.items():
@@ -161,16 +163,20 @@ class SharedGazeState:
                 progress = min(1.0, (now - self._sector_start_ts) / max(0.1, self.config.dwell_seconds))
                 self.dwell_progress = progress
                 if progress >= 1.0:
+                    
+                    action, submitted = self.ring.apply_sector(sector)
                     name = SECTOR_NAMES[sector]
                     self.last_confirmed_sector = sector
                     self.confirm_count += 1
-                    self.history.append(f"{name} ({time.strftime('%H:%M:%S')})")
+                    self.history.append(f"{name}:{action} ({time.strftime('%H:%M:%S')})")
                     self.history = self.history[-20:]
+                    if submitted is not None:
+                        self.last_submitted_word = submitted
+                        self.submit_revision += 1
                     self._cooldown_until_ts = now + self.config.cooldown_seconds
                     self._sector_start_ts = None
                     self.dwell_progress = 0.0
                     self.active_sector = None
-
     @staticmethod
     def _classify_sector(x: float, y: float, deadzone: float) -> Optional[int]:
         import math
@@ -209,4 +215,12 @@ class SharedGazeState:
                 "calib_target": target,
                 "calib_remain": remain,
                 "calib_centers": dict(self.calibration.centers),
+                "ring_level": self.ring_level, 
+                "ring_breadcrumb": self.ring_breadcrumb,
+                "ring_sectors": self.ring_sectors,
+                "input_buffer": self.input_buffer,
+                "last_action": self.last_action,
+                "submitted_words": self.submitted_words,
+                "last_submitted_word": self.last_submitted_word,
+                "submit_revision": self.submit_revision
             }
