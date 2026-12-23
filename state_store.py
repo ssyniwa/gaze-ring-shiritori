@@ -215,12 +215,13 @@ class SharedGazeState:
                 "calib_target": target,
                 "calib_remain": remain,
                 "calib_centers": dict(self.calibration.centers),
-                "ring_level": self.ring_level, 
-                "ring_breadcrumb": self.ring_breadcrumb,
-                "ring_sectors": self.ring_sectors,
-                "input_buffer": self.input_buffer,
-                "last_action": self.last_action,
-                "submitted_words": self.submitted_words,
+                # RingKeyboardState 経由で取得
+                "ring_level": self.ring.level,
+                "ring_breadcrumb": self.ring.breadcrumb(),
+                "ring_sectors": self.ring.get_sectors(),
+                "input_buffer": self.ring.input_buffer,
+                "last_action": self.ring.last_action,
+                "submitted_words": list(self.ring.submitted_words),
                 "last_submitted_word": self.last_submitted_word,
-                "submit_revision": self.submit_revision
+                "submit_revision": self.submit_revision,
             }
