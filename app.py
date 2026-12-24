@@ -5,8 +5,8 @@ from streamlit_webrtc import VideoProcessorBase, webrtc_streamer
 from gaze_tracker import GazeTracker
 from ring_ui import render_ring_svg
 from state_store import SharedGazeState
-
-st.set_page_config(page_title="Phase 2: Ring Keyboard UI", layout="wide")
+from shiritori_engine import ShiritoriGame
+st.set_page_config(page_title="Gaze Ring Shiritori (Phase 3)", layout="wide")
 
 
 @st.cache_resource
@@ -15,106 +15,174 @@ def get_shared_state() -> SharedGazeState:
 
 
 @st.cache_resource
-def get_tracker() -> GazeTracker:
-    return GazeTracker(model_path="models/face_landmarker.task")
+def get_game() -> ShiritoriGame:
+    game = ShiritoriGame()
+    game.load_dictionary("data/words_en.txt")
+    return game
 
 
 shared = get_shared_state()
+game = get_game()
 
+if "last_seen_submit_rev" not in st.session_state:
+    st.session_state.last_seen_submit_rev = shared.submit_revision
+
+# サイドバー：ゲーム設定＆視線パラメータ
 with st.sidebar:
-    st.header("リング・視線設定")
+    st.header("しりとり設定")
+    mode = st.selectbox("モード", ["VS_CPU", "ENDLESS"], index=0 if game.mode == "VS_CPU" else 1)
+    difficulty = st.selectbox("CPU難易度", ["Easy", "Normal", "Hard"], index=["Easy", "Normal", "Hard"].index(game.difficulty))
+    use_timer = st.checkbox("制限時間あり", value=game.time_limit_sec is not None)
+    time_limit = st.slider("制限時間（秒）", 30, 300, game.time_limit_sec or 120, 15) if use_timer else None
+
+    if st.button("ゲーム開始 / リセット", type="primary", use_container_width=True):
+        with shared._lock:
+            shared.ring.input_buffer = ""
+            shared.ring.level = 1
+            shared.ring.selected_group = None
+            shared.ring.digit_sub_key = None
+        game.start_game(mode=mode, difficulty=difficulty, time_limit_sec=time_limit)
+        st.rerun()
+
+    st.divider()
+    st.header("視線・ドウェル設定")
     deadzone = st.slider("デッドゾーン半径", 0.05, 0.60, shared.config.deadzone_radius, 0.01)
     ema_alpha = st.slider("EMA平滑化係数", 0.05, 0.90, shared.config.ema_alpha, 0.05)
     dwell_sec = st.slider("ドウェル確定秒数", 0.3, 2.0, shared.config.dwell_seconds, 0.1)
     cooldown_sec = st.slider("クールダウン秒数", 0.1, 1.5, shared.config.cooldown_seconds, 0.1)
-    debug_overlay = st.checkbox("デバッグ重ね描き", value=shared.config.show_debug_overlay)
     use_mock = st.checkbox("モック視線入力", value=True)
-    enable_camera = st.checkbox("WebRTCカメラを有効化", value=False)
+    enable_camera = st.checkbox("WebRTCカメラを有効化（ローカル/対応環境）", value=False)
 
     shared.update_config(
         deadzone_radius=deadzone,
         ema_alpha=ema_alpha,
         dwell_seconds=dwell_sec,
         cooldown_seconds=cooldown_sec,
-        show_debug_overlay=debug_overlay,
         use_mock_gaze=use_mock,
     )
 
-    st.divider()
-    if st.button("5点キャリブレーション開始"):
-        shared.start_calibration()
-    if st.button("入力バッファ全消去"):
-        with shared._lock:
-            shared.ring.input_buffer = ""
-            shared.ring.level = 1
-            shared.ring.selected_group = None
+    st.caption(f"辞書語彙数: {len(game.dictionary)} 語")
 
-st.title("Phase 2: 2階層リング／扇形メニューUI検証")
+st.title("Gaze Ring Shiritori — 視線リング英単語しりとり")
 
+# 任意：WebRTCカメラ（失敗時もゲーム進行を止めない）
 if enable_camera and not use_mock:
-    tracker = get_tracker()
+    try:
+        import av
+        from streamlit_webrtc import VideoProcessorBase, webrtc_streamer
+        from gaze_tracker import GazeTracker
 
-    class GazeVideoProcessor(VideoProcessorBase):
-        def recv(self, frame: av.VideoFrame) -> av.VideoFrame:
-            img = frame.to_ndarray(format="bgr24")[:, ::-1].copy()
-            vec, annotated = tracker.process_bgr(
-                img,
-                calib=shared.calibration,
-                draw_debug=shared.config.show_debug_overlay,
-            )
-            if vec is None:
-                shared.update_gaze((0.0, 0.0), face_detected=False)
-            else:
-                shared.update_gaze(vec, face_detected=True)
-            return av.VideoFrame.from_ndarray(annotated, format="bgr24")
+        @st.cache_resource
+        def get_tracker_safe() -> GazeTracker:
+            return GazeTracker(model_path="models/face_landmarker.task")
 
-    webrtc_streamer(
-        key="gaze-phase2",
-        video_processor_factory=GazeVideoProcessor,
-        media_stream_constraints={"video": {"width": 640, "height": 480}, "audio": False},
-        async_processing=True,
-    )
+        tracker = get_tracker_safe()
+
+        class GazeVideoProcessor(VideoProcessorBase):
+            def recv(self, frame: av.VideoFrame) -> av.VideoFrame:
+                img = frame.to_ndarray(format="bgr24")[:, ::-1].copy()
+                vec, annotated = tracker.process_bgr(
+                    img,
+                    calib=shared.calibration,
+                    draw_debug=shared.config.show_debug_overlay,
+                )
+                if vec is None:
+                    shared.update_gaze((0.0, 0.0), face_detected=False)
+                else:
+                    shared.update_gaze(vec, face_detected=True)
+                return av.VideoFrame.from_ndarray(annotated, format="bgr24")
+
+        webrtc_streamer(
+            key="gaze-shiritori-cam",
+            video_processor_factory=GazeVideoProcessor,
+            media_stream_constraints={"video": {"width": 640, "height": 480}, "audio": False},
+            async_processing=True,
+        )
+    except Exception as exc:
+        st.warning(f"カメラ初期化をスキップしました（モック／手動入力で続行可能）: {exc}")
+
+
+def consume_pending_submissions() -> None:
+    snap = shared.snapshot()
+    rev = snap.get("submit_revision", 0)
+    if rev != st.session_state.last_seen_submit_rev:
+        st.session_state.last_seen_submit_rev = rev
+        word = snap.get("last_submitted_word")
+        if word == "__GIVEUP__":
+            if game.status == "PLAYING":
+                game.finish_game("CPU", "ユーザーがギブアップしました")
+        elif word:
+            if game.status != "PLAYING":
+                game.start_game(mode=mode, difficulty=difficulty, time_limit_sec=time_limit)
+            game.submit_user_word(word)
 
 
 @st.fragment(run_every=0.15)
-def live_ring_panel() -> None:
+def live_game_panel() -> None:
     if use_mock:
-        c_s1, c_s2, c_s3 = st.columns([1, 1, 2])
-        with c_s1:
-            mx = st.slider("Mock X", -1.2, 1.2, 0.0, 0.05, key="p2_mx")
-        with c_s2:
-            my = st.slider("Mock Y", -1.2, 1.2, 0.0, 0.05, key="p2_my")
-        with c_s3:
-            st.caption("スライダーを N/NE/E/SE/S/SW/W/NW 方向へ保持するとドウェル確定します。")
+        c1, c2, c3 = st.columns([1, 1, 2])
+        with c1:
+            mx = st.slider("Mock X", -1.2, 1.2, 0.0, 0.05, key="p3_mx")
+        with c2:
+            my = st.slider("Mock Y", -1.2, 1.2, 0.0, 0.05, key="p3_my")
+        with c3:
+            st.caption("視線ベクトルを模倣します。CTRL → SUBMIT で単語を送信します。")
         shared.update_gaze((mx, my), face_detected=True)
 
+    consume_pending_submissions()
+    rem = game.remaining_seconds()
     snap = shared.snapshot()
+
+    # 上部ステータス
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("状態", game.status)
+    m2.metric("次の頭文字", (game.required_char or "-").upper())
+    m3.metric("スコア（採用数）", game.score)
+    m4.metric("残り時間", f"{rem:.0f}s" if rem is not None else "∞")
+
+    if game.last_feedback:
+        if game.last_feedback_ok:
+            st.success(game.last_feedback)
+        else:
+            st.error(game.last_feedback)
+
+    if game.status == "GAMEOVER":
+        st.info(f"勝者: {game.winner or '-'} / 理由: {game.end_reason}")
+
     buf = snap.get("input_buffer", "")
     st.markdown(f"### 入力中: `{buf if buf else '(未入力)'}`")
 
     col_ring, col_side = st.columns([1.3, 1.0])
     with col_ring:
+        center_lbl = (game.required_char or (buf[-1] if buf else "GO")).upper()
         svg = render_ring_svg(
             sectors=snap.get("ring_sectors", {}),
             active_sector=snap.get("active_sector"),
             dwell_progress=snap.get("dwell_progress", 0.0),
-            center_label=buf[-1].upper() if buf else "START",
+            center_label=center_lbl,
             breadcrumb=snap.get("ring_breadcrumb", "L1: GROUP"),
             size=440,
         )
         st.markdown(svg, unsafe_allow_html=True)
 
     with col_side:
-        st.metric("現在セクター", snap.get("active_sector_name", "CENTER"))
-        st.metric("直前アクション", snap.get("last_action", "-") or "-")
-        st.metric("確定回数", snap.get("confirm_count", 0))
+        # テスト・補助用の直接送信フォーム
+        with st.form("manual_word_form", clear_on_submit=True):
+            typed = st.text_input("デバッグ用：直接単語送信")
+            submitted = st.form_submit_button("送信")
+            if submitted and typed.strip():
+                if game.status != "PLAYING":
+                    game.start_game(mode=mode, difficulty=difficulty, time_limit_sec=time_limit)
+                game.submit_user_word(typed.strip())
+                st.rerun()
 
-        st.subheader("確定済み単語（Phase 2 テスト）")
-        words = snap.get("submitted_words", [])
-        st.write(" → ".join(words) if words else "まだ送信されていません")
+        st.subheader("しりとり履歴")
+        if game.history:
+            for rec in reversed(game.history[-12:]):
+                badge = "✅" if rec.valid else "❌"
+                st.write(f"{badge} **[{rec.actor}]** `{rec.word}` — {rec.reason} ({rec.timestamp})")
+        else:
+            st.caption("サイドバーの「ゲーム開始 / リセット」を押して開始してください。")
 
-        st.subheader("操作ログ")
-        st.caption("\n".join(reversed(snap.get("history", [])[-8:])) or "なし")
 
-
-live_ring_panel()
+live_game_panel()
