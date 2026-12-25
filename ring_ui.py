@@ -1,6 +1,6 @@
 import math
 from typing import Dict, Optional
-
+import html
 
 def _polar_to_cartesian(cx: float, cy: float, r: float, angle_deg: float) -> tuple[float, float]:
     # 0度を上(N)とし、時計回りに増加
@@ -57,6 +57,19 @@ def render_ring_svg(
             paths.append(f'<path d="{pd}" fill="#58a6ff" opacity="0.38"/>')
 
         label = sectors.get(idx, "")
+        is_empty = label == ""
+        if is_active:
+            fill = "#1f6feb"
+        elif is_empty:
+            fill = "#161b22"
+        elif idx == 7:
+            fill = "#3b2f2f"
+        else:
+            fill = "#262c36"
+        
+        safe_label = html.escape(label)
+        safe_crumb = html.escape(breadcrumb)
+        safe_center = html.escape(center_label)
         tx, ty = _polar_to_cartesian(cx, cy, r_text, idx * 45.0)
         font_size = 16 if len(label) <= 3 else 13
         paths.append(
