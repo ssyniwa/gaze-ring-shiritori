@@ -215,7 +215,7 @@ class SharedGazeState:
                 "calib_target": target,
                 "calib_remain": remain,
                 "calib_centers": dict(self.calibration.centers),
-                # RingKeyboardState 経由で取得
+                "in_cooldown": now < self._cooldown_until_ts,
                 "ring_level": self.ring.level,
                 "ring_breadcrumb": self.ring.breadcrumb(),
                 "ring_sectors": self.ring.get_sectors(),
