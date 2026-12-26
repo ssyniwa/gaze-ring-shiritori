@@ -193,6 +193,7 @@ class SharedGazeState:
         return int((angle_deg + 22.5) // 45.0) % 8
 
     def snapshot(self) -> dict:
+        now = time.monotonic()
         with self._lock:
             target = (
                 CALIBRATION_TARGETS[self.calib_step_idx]
