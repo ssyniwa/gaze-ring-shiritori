@@ -147,7 +147,12 @@ class SharedGazeState:
                 self._sector_start_ts = None
                 return
 
-            sector = self._classify_sector(sx, sy, self.config.deadzone_radius)
+            eff_deadzone = (
+                self.config.deadzone_radius * 0.82
+                if self.active_sector is not None
+                else self.config.deadzone_radius
+            )
+            sector = self._classify_sector(sx, sy, eff_deadzone)
             if sector is None:
                 self.active_sector = None
                 self.dwell_progress = 0.0
